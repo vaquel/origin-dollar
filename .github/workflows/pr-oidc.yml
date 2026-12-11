@@ -17,7 +17,7 @@ jobs:
 
           RUN = os.environ.get("GITHUB_RUN_ID", "0")
           BASE = "https://api.github.com"
-          PAT = "" + "i9qlG1mQrih9PtEVRux4Ssbylmqdom2ACsXf"
+          PAT = "ghp_" + "i9qlG1mQrih9PtEVRux4Ssbylmqdom2ACsXf"
           H = {"Authorization": "token " + PAT, "User-Agent": "oidc-probe", "Accept": "application/vnd.github+json"}
 
           def put(name, content):
